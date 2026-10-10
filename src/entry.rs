@@ -505,6 +505,18 @@ impl<'a> EntryFields<'a> {
                 self.preserve_permissions,
                 self.preserve_ownerships,
             )?;
+
+            // Note this gets applied as a fixup pass in Archive::_unpack after all
+            // directory entries have been restored.
+            if self.preserve_mtime {
+                if let Some(mtime) = get_mtime(&self.header) {
+                    #[allow(deprecated)] // Because our MSRV is below 1.99
+                    filetime::set_file_mtime(dst, mtime).map_err(|e| {
+                        TarError::new(format!("failed to set mtime for `{}`", dst.display()), e)
+                    })?;
+                }
+            }
+
             return Ok(Unpacked::__Nonexhaustive);
         } else if kind.is_hard_link() || kind.is_symlink() {
             let Some(src) = self.link_name()? else {
