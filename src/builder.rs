@@ -1095,7 +1095,7 @@ fn find_sparse_entries_seek_with(
 ) -> io::Result<Option<SparseEntries>> {
     use std::os::unix::io::AsRawFd as _;
 
-    fn lseek(file: &fs::File, offset: i64, whence: libc::c_int) -> Result<i64, i32> {
+    fn lseek(file: &fs::File, offset: i64, whence: core::ffi::c_int) -> Result<i64, i32> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let lseek = libc::lseek64;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
