@@ -1158,6 +1158,119 @@ fn pax_linkpath() {
 }
 
 #[test]
+fn pax_embedded_newline_and_no_smuggling() {
+    let mut ar = Builder::new(Vec::new());
+    let smuggled_value = b"abc\n17 path=evil.txt\nxyz";
+    ar.append_pax_extensions([("comment", smuggled_value.as_slice())])
+        .unwrap();
+
+    let mut header = Header::new_ustar();
+    header.set_path("safe.txt").unwrap();
+    header.set_size(7);
+    header.set_mode(0o644);
+    header.set_cksum();
+    ar.append(&header, &b"payload"[..]).unwrap();
+    let data = ar.into_inner().unwrap();
+
+    let mut archive = Archive::new(&data[..]);
+    let mut entries = archive.entries().unwrap();
+    let mut entry = entries.next().unwrap().unwrap();
+
+    assert_eq!(entry.path().unwrap().to_str().unwrap(), "safe.txt");
+    let exts: Vec<(String, Vec<u8>)> = entry
+        .pax_extensions()
+        .unwrap()
+        .expect("expected pax extensions")
+        .map(|r| {
+            let e = r.unwrap();
+            (e.key().unwrap().to_owned(), e.value_bytes().to_vec())
+        })
+        .collect();
+    assert_eq!(exts, vec![("comment".to_owned(), smuggled_value.to_vec())]);
+}
+
+#[test]
+fn pax_malformed_record_fails_closed() {
+    let mut ar = Builder::new(Vec::new());
+    // Manually craft an XHeader whose first record has an invalid length prefix,
+    // followed by a well-formed `path=evil.txt` record that must NOT be parsed.
+    let bad_pax = b"999 comment=short\n17 path=evil.txt\n";
+    let mut xhdr = Header::new_ustar();
+    xhdr.set_entry_type(EntryType::XHeader);
+    xhdr.set_path("PaxHeaders.0/safe.txt").unwrap();
+    xhdr.set_size(bad_pax.len() as u64);
+    xhdr.set_mode(0o644);
+    xhdr.set_cksum();
+    ar.append(&xhdr, &bad_pax[..]).unwrap();
+
+    let mut header = Header::new_ustar();
+    header.set_path("safe.txt").unwrap();
+    header.set_size(2);
+    header.set_mode(0o644);
+    header.set_cksum();
+    ar.append(&header, &b"ok"[..]).unwrap();
+    let data = ar.into_inner().unwrap();
+
+    let mut archive = Archive::new(&data[..]);
+    let mut entries = archive.entries().unwrap();
+    let mut entry = entries.next().unwrap().unwrap();
+    assert_eq!(entry.path().unwrap().to_str().unwrap(), "safe.txt");
+
+    let mut exts = entry
+        .pax_extensions()
+        .unwrap()
+        .expect("expected pax extensions");
+    assert!(exts.next().unwrap().is_err());
+    assert!(exts.next().is_none());
+}
+
+#[test]
+fn pax_duplicate_keywords_last_wins() {
+    let mut ar = Builder::new(Vec::new());
+    ar.append_pax_extensions([
+        ("path", &b"first.txt"[..]),
+        ("path", &b"second.txt"[..]),
+        ("size", &b"100"[..]),
+        ("size", &b"5"[..]),
+    ])
+    .unwrap();
+    let mut header = Header::new_ustar();
+    header.set_path("fallback.txt").unwrap();
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_cksum();
+    ar.append(&header, &b"hello"[..]).unwrap();
+
+    ar.append_pax_extensions([
+        ("linkpath", &b"first_target"[..]),
+        ("linkpath", &b"second_target"[..]),
+    ])
+    .unwrap();
+    let mut sym = Header::new_ustar();
+    sym.set_entry_type(EntryType::Symlink);
+    sym.set_path("sym").unwrap();
+    sym.set_link_name("fallback_target").unwrap();
+    sym.set_size(0);
+    sym.set_mode(0o777);
+    sym.set_cksum();
+    ar.append(&sym, &b""[..]).unwrap();
+    let data = ar.into_inner().unwrap();
+
+    let mut archive = Archive::new(&data[..]);
+    let mut entries = archive.entries().unwrap();
+
+    let file_entry = entries.next().unwrap().unwrap();
+    assert_eq!(file_entry.path().unwrap().to_str().unwrap(), "second.txt");
+    assert_eq!(file_entry.size(), 5);
+
+    let sym_entry = entries.next().unwrap().unwrap();
+    assert_eq!(
+        sym_entry.link_name().unwrap().unwrap().to_str().unwrap(),
+        "second_target"
+    );
+}
+
+#[test]
 fn long_name_trailing_nul() {
     let mut b = Builder::new(Vec::<u8>::new());
 

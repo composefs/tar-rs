@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 use std::io;
 use std::io::Write;
-use std::slice;
 use std::str;
 
 use crate::other;
@@ -40,18 +39,13 @@ pub const PAX_GNUSPARSEREALSIZE: &str = "GNU.sparse.realsize";
 /// This iterator yields structures which can themselves be parsed into
 /// key/value pairs.
 pub struct PaxExtensions<'entry> {
-    data: slice::Split<'entry, u8, fn(&u8) -> bool>,
+    data: &'entry [u8],
 }
 
 impl<'entry> PaxExtensions<'entry> {
     /// Create new pax extensions iterator from the given entry data.
     pub fn new(a: &'entry [u8]) -> Self {
-        fn is_newline(a: &u8) -> bool {
-            *a == b'\n'
-        }
-        PaxExtensions {
-            data: a.split(is_newline),
-        }
+        PaxExtensions { data: a }
     }
 }
 
@@ -62,6 +56,9 @@ pub struct PaxExtension<'entry> {
 }
 
 pub fn pax_extensions_value(a: &[u8], key: &str) -> Option<u64> {
+    // Per POSIX.1-2001, if a keyword appears multiple times in a PAX extended
+    // header, the last occurrence takes precedence.
+    let mut last_value = None;
     for extension in PaxExtensions::new(a) {
         let current_extension = match extension {
             Ok(ext) => ext,
@@ -79,45 +76,66 @@ pub fn pax_extensions_value(a: &[u8], key: &str) -> Option<u64> {
             Ok(result) => result,
             Err(_) => return None,
         };
-        return Some(result);
+        last_value = Some(result);
     }
-    None
+    last_value
 }
 
 impl<'entry> Iterator for PaxExtensions<'entry> {
     type Item = io::Result<PaxExtension<'entry>>;
 
     fn next(&mut self) -> Option<io::Result<PaxExtension<'entry>>> {
-        let line = match self.data.next() {
-            Some([]) => return None,
-            Some(line) => line,
-            None => return None,
-        };
+        if self.data.is_empty() {
+            return None;
+        }
 
-        Some(
-            line.iter()
-                .position(|b| *b == b' ')
-                .and_then(|i| {
-                    str::from_utf8(&line[..i])
-                        .ok()
-                        .and_then(|len| len.parse::<usize>().ok().map(|j| (i + 1, j)))
-                })
-                .and_then(|(kvstart, reported_len)| {
-                    if line.len() + 1 == reported_len {
-                        line[kvstart..]
-                            .iter()
-                            .position(|b| *b == b'=')
-                            .map(|equals| (kvstart, equals))
-                    } else {
-                        None
-                    }
-                })
-                .map(|(kvstart, equals)| PaxExtension {
-                    key: &line[kvstart..kvstart + equals],
-                    value: &line[kvstart + equals + 1..],
-                })
-                .ok_or_else(|| other("malformed pax extension")),
-        )
+        // POSIX.1-2001 PAX extended header record format:
+        //   "%d %s=%s\n", <length>, <keyword>, <value>
+        // where <length> is the total byte length of the record including the
+        // length digits, space, keyword, '=', value, and trailing '\n'.
+        let parsed = self
+            .data
+            .iter()
+            .position(|b| *b == b' ')
+            .and_then(|space_pos| {
+                let len_bytes = &self.data[..space_pos];
+                if len_bytes.is_empty() || !len_bytes.iter().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let reported_len = str::from_utf8(len_bytes)
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())?;
+                let kvstart = space_pos + 1;
+                if reported_len <= kvstart || reported_len > self.data.len() {
+                    return None;
+                }
+                let record = &self.data[..reported_len];
+                if record.last() != Some(&b'\n') {
+                    return None;
+                }
+                let kv = &record[kvstart..reported_len - 1];
+                let equals = kv.iter().position(|b| *b == b'=')?;
+                Some((
+                    reported_len,
+                    PaxExtension {
+                        key: &kv[..equals],
+                        value: &kv[equals + 1..],
+                    },
+                ))
+            });
+
+        match parsed {
+            Some((reported_len, ext)) => {
+                self.data = &self.data[reported_len..];
+                Some(Ok(ext))
+            }
+            None => {
+                // Fail closed: stop iterating on malformed records so trailing
+                // bytes cannot be misinterpreted as subsequent PAX records.
+                self.data = &[];
+                Some(Err(other("malformed pax extension")))
+            }
+        }
     }
 }
 
