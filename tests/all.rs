@@ -1271,6 +1271,86 @@ fn pax_duplicate_keywords_last_wins() {
 }
 
 #[test]
+fn pax_duplicate_numeric_empty_and_malformed_suffix() {
+    // 1. Earlier empty `size=` must not prevent a later valid `size=5` from taking effect.
+    let mut ar = Builder::new(Vec::new());
+    ar.append_pax_extensions([("size", &b""[..]), ("size", &b"5"[..])])
+        .unwrap();
+    let mut header = Header::new_ustar();
+    header.set_path("after_empty.txt").unwrap();
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_cksum();
+    ar.append(&header, &b"hello"[..]).unwrap();
+
+    // 2. Later empty `size=` clears an earlier `size=100` and falls back to the raw header size.
+    ar.append_pax_extensions([("size", &b"100"[..]), ("size", &b""[..])])
+        .unwrap();
+    let mut cleared = Header::new_ustar();
+    cleared.set_path("cleared.txt").unwrap();
+    cleared.set_size(4);
+    cleared.set_mode(0o644);
+    cleared.set_cksum();
+    ar.append(&cleared, &b"test"[..]).unwrap();
+    let data = ar.into_inner().unwrap();
+
+    let mut archive = Archive::new(&data[..]);
+    let mut entries = archive.entries().unwrap();
+    let first = entries.next().unwrap().unwrap();
+    assert_eq!(first.path().unwrap().to_str().unwrap(), "after_empty.txt");
+    assert_eq!(first.size(), 5);
+    let second = entries.next().unwrap().unwrap();
+    assert_eq!(second.path().unwrap().to_str().unwrap(), "cleared.txt");
+    assert_eq!(second.size(), 4);
+
+    // 3. A malformed trailing PAX record (`999 comment=short\n`) must not discard an earlier
+    // valid `size=2048` override and expose a smuggled tar header inside the payload.
+    let pax_body = b"13 size=2048\n999 comment=short\n";
+    let mut raw = Vec::new();
+    let mut pax_hdr = Header::new_ustar();
+    pax_hdr.set_entry_type(EntryType::XHeader);
+    pax_hdr.set_path("PaxHeader").unwrap();
+    pax_hdr.set_size(pax_body.len() as u64);
+    pax_hdr.set_mode(0o644);
+    pax_hdr.set_cksum();
+    raw.extend_from_slice(pax_hdr.as_bytes());
+    raw.extend_from_slice(pax_body);
+    raw.resize(raw.len() + (512 - pax_body.len() % 512), 0);
+
+    let mut file_hdr = Header::new_ustar();
+    file_hdr.set_entry_type(EntryType::Regular);
+    file_hdr.set_path("regular.txt").unwrap();
+    // Raw header claims 8 bytes; PAX overrides to 2048 bytes.
+    file_hdr.set_size(8);
+    file_hdr.set_mode(0o644);
+    file_hdr.set_cksum();
+    raw.extend_from_slice(file_hdr.as_bytes());
+
+    let mut payload = vec![0u8; 2048];
+    payload[..8].copy_from_slice(b"12345678");
+    // Hide a valid tar symlink header at offset 512 inside the 2048-byte payload.
+    let mut smuggled = Header::new_ustar();
+    smuggled.set_entry_type(EntryType::Symlink);
+    smuggled.set_path("smuggled_link").unwrap();
+    smuggled.set_link_name("/etc/passwd").unwrap();
+    smuggled.set_size(0);
+    smuggled.set_mode(0o777);
+    smuggled.set_cksum();
+    payload[512..1024].copy_from_slice(smuggled.as_bytes());
+    raw.extend_from_slice(&payload);
+    // EOF two zero blocks.
+    raw.extend_from_slice(&[0u8; 1024]);
+
+    let mut archive2 = Archive::new(&raw[..]);
+    let names: Vec<String> = archive2
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, vec!["regular.txt"]);
+}
+
+#[test]
 fn long_name_trailing_nul() {
     let mut b = Builder::new(Vec::<u8>::new());
 

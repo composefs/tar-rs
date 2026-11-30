@@ -57,26 +57,23 @@ pub struct PaxExtension<'entry> {
 
 pub fn pax_extensions_value(a: &[u8], key: &str) -> Option<u64> {
     // Per POSIX.1-2001, if a keyword appears multiple times in a PAX extended
-    // header, the last occurrence takes precedence.
+    // header, the last occurrence takes precedence (an empty value clears an
+    // earlier override, while a subsequent valid value overrides an earlier
+    // empty/invalid one). Stop on malformed records while retaining the last
+    // accepted value so a malformed suffix cannot force a raw-header fallback.
     let mut last_value = None;
     for extension in PaxExtensions::new(a) {
         let current_extension = match extension {
             Ok(ext) => ext,
-            Err(_) => return None,
+            Err(_) => break,
         };
         if current_extension.key() != Ok(key) {
             continue;
         }
-
-        let value = match current_extension.value() {
-            Ok(value) => value,
-            Err(_) => return None,
-        };
-        let result = match value.parse::<u64>() {
-            Ok(result) => result,
-            Err(_) => return None,
-        };
-        last_value = Some(result);
+        last_value = current_extension
+            .value()
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok());
     }
     last_value
 }
