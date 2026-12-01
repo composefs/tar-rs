@@ -2291,3 +2291,39 @@ fn gnu_volume_label() {
     assert!(!td.path().join("MY_TAR_LABEL").exists());
     assert!(td.path().join("a.txt").exists());
 }
+
+#[test]
+fn gnu_volume_label_with_slashes_does_not_create_dirs() {
+    let mut ar = Builder::new(Vec::new());
+
+    let mut header = Header::new_gnu();
+    header.set_entry_type(EntryType::gnu_label());
+    header.set_path("backup/2026/volume").unwrap();
+    header.set_cksum();
+    ar.append(&header, &mut io::empty()).unwrap();
+
+    let data = b"hello";
+    let mut f_header = Header::new_gnu();
+    f_header.set_path("ok.txt").unwrap();
+    f_header.set_size(data.len() as u64);
+    f_header.set_cksum();
+    ar.append(&f_header, &data[..]).unwrap();
+
+    ar.finish().unwrap();
+    let bytes = ar.into_inner().unwrap();
+
+    // Unpacking must not create parent directories for the volume label
+    let td = TempBuilder::new().prefix("tar-rs").tempdir().unwrap();
+    let mut ar = Archive::new(&bytes[..]);
+    ar.unpack(td.path()).unwrap();
+    assert!(!td.path().join("backup").exists());
+    assert!(td.path().join("ok.txt").exists());
+
+    // Unpacking must also succeed when a regular file collides with a label path component
+    let td2 = TempBuilder::new().prefix("tar-rs").tempdir().unwrap();
+    std::fs::write(td2.path().join("backup"), b"existing file").unwrap();
+    let mut ar = Archive::new(&bytes[..]);
+    ar.unpack(td2.path()).unwrap();
+    assert!(td2.path().join("backup").is_file());
+    assert!(td2.path().join("ok.txt").exists());
+}

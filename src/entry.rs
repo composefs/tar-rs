@@ -380,6 +380,10 @@ impl<'a> EntryFields<'a> {
     }
 
     fn unpack_in(&mut self, dst: &Path) -> io::Result<bool> {
+        if self.header.entry_type().is_gnu_label() {
+            return Ok(false);
+        }
+
         // Notes regarding bsdtar 2.8.3 / libarchive 2.8.3:
         // * Leading '/'s are trimmed. For example, `///test` is treated as
         //   `test`.
