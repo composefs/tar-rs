@@ -2169,9 +2169,6 @@ async fn pax_extension_header_matches_astral_tokio_tar() {
     );
 }
 
-}
-
-#[test]
 /// A PAX global header placed between a pending `x`/`L`/`K` header and its
 /// member must not swallow the pending extension. libarchive and Python's
 /// tarfile apply it to the member after the global header, so accepting this
