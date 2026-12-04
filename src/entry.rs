@@ -596,7 +596,7 @@ impl<'a> EntryFields<'a> {
             }
             return Ok(Unpacked::__Nonexhaustive);
 
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             #[allow(unused_variables)]
             fn symlink(src: &Path, dst: &Path) -> io::Result<()> {
                 Err(io::Error::new(io::ErrorKind::Other, "Not implemented"))
@@ -607,7 +607,7 @@ impl<'a> EntryFields<'a> {
                 ::std::os::windows::fs::symlink_file(src, dst)
             }
 
-            #[cfg(all(unix, not(target_arch = "wasm32")))]
+            #[cfg(all(unix, not(target_family = "wasm")))]
             fn symlink(src: &Path, dst: &Path) -> io::Result<()> {
                 ::std::os::unix::fs::symlink(src, dst)
             }
@@ -736,7 +736,7 @@ impl<'a> EntryFields<'a> {
             })
         }
 
-        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        #[cfg(all(unix, not(target_family = "wasm")))]
         fn _set_ownerships(
             dst: &Path,
             f: &Option<&mut std::fs::File>,
@@ -777,7 +777,7 @@ impl<'a> EntryFields<'a> {
         }
 
         // Windows does not support posix numeric ownership IDs
-        #[cfg(any(windows, target_arch = "wasm32"))]
+        #[cfg(any(windows, target_family = "wasm"))]
         fn _set_ownerships(
             _: &Path,
             _: &Option<&mut std::fs::File>,
@@ -807,7 +807,7 @@ impl<'a> EntryFields<'a> {
             })
         }
 
-        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        #[cfg(all(unix, not(target_family = "wasm")))]
         fn _set_perms(
             dst: &Path,
             f: Option<&mut std::fs::File>,
@@ -851,7 +851,7 @@ impl<'a> EntryFields<'a> {
             }
         }
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         #[allow(unused_variables)]
         fn _set_perms(
             dst: &Path,
@@ -863,7 +863,7 @@ impl<'a> EntryFields<'a> {
             Err(io::Error::new(io::ErrorKind::Other, "Not implemented"))
         }
 
-        #[cfg(all(unix, not(target_arch = "wasm32"), feature = "xattr"))]
+        #[cfg(all(unix, not(target_family = "wasm"), feature = "xattr"))]
         fn set_xattrs(me: &mut EntryFields, dst: &Path) -> io::Result<()> {
             use std::ffi::OsStr;
             use std::os::unix::prelude::*;
@@ -901,7 +901,7 @@ impl<'a> EntryFields<'a> {
         }
         // Windows does not completely support posix xattrs
         // https://en.wikipedia.org/wiki/Extended_file_attributes#Windows_NT
-        #[cfg(any(windows, not(feature = "xattr"), target_arch = "wasm32"))]
+        #[cfg(any(windows, not(feature = "xattr"), target_family = "wasm"))]
         fn set_xattrs(_: &mut EntryFields, _: &Path) -> io::Result<()> {
             Ok(())
         }
