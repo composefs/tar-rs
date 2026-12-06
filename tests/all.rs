@@ -2236,3 +2236,40 @@ fn pax_global_header_between_extension_and_member() {
         ]
     );
 }
+
+// Some historic tar implementations summed header bytes as signed `char`.
+// GNU tar, libarchive and Python's tarfile accept those archives.
+#[test]
+fn signed_checksum_accepted() {
+    fn archive(name: &[u8], cksum: i64) -> Vec<u8> {
+        let mut h = Header::new_gnu();
+        h.set_size(0);
+        h.set_entry_type(EntryType::file());
+        h.as_mut_bytes()[..name.len()].copy_from_slice(name);
+        h.as_mut_bytes()[148..156].copy_from_slice(format!("{:06o}\0 ", cksum).as_bytes());
+        let mut v = h.as_bytes().to_vec();
+        v.extend_from_slice(&[0; 1024]);
+        v
+    }
+    fn sums(name: &[u8]) -> (i64, i64) {
+        let mut h = Header::new_gnu();
+        h.set_size(0);
+        h.set_entry_type(EntryType::file());
+        h.as_mut_bytes()[..name.len()].copy_from_slice(name);
+        h.set_cksum();
+        let b = h.as_bytes();
+        let it = || b[..148].iter().chain(&b[156..]);
+        let unsigned = it().map(|x| *x as i64).sum::<i64>() + 256;
+        let signed = it().map(|x| *x as i8 as i64).sum::<i64>() + 256;
+        (unsigned, signed)
+    }
+    let name = b"caf\xe9\xff";
+    let (unsigned, signed) = sums(name);
+    assert_ne!(unsigned, signed);
+    for (cksum, ok) in [(unsigned, true), (signed, true), (unsigned + 1, false)] {
+        let data = archive(name, cksum);
+        let mut a = Archive::new(&data[..]);
+        let res = a.entries().unwrap().next().unwrap();
+        assert_eq!(res.is_ok(), ok, "cksum {cksum}");
+    }
+}

@@ -321,7 +321,17 @@ impl<'a> EntriesFields<'a> {
             + 8 * 32;
         let cksum = header.cksum()?;
         if sum != cksum {
-            return Err(other("archive header checksum mismatch"));
+            // POSIX defines the checksum as a sum of unsigned bytes, but some
+            // historic tar implementations summed `char` as signed. GNU tar,
+            // libarchive and Python's tarfile accept either, so do the same.
+            let signed = header.as_bytes()[..148]
+                .iter()
+                .chain(&header.as_bytes()[156..])
+                .fold(0i64, |a, b| a + (*b as i8) as i64)
+                + 8 * 32;
+            if signed != cksum as i64 {
+                return Err(other("archive header checksum mismatch"));
+            }
         }
 
         // PAX extensions describe the *next file entry*, not intermediary
