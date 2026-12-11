@@ -419,10 +419,27 @@ impl<'a> EntriesFields<'a> {
                 ));
             }
 
-            let is_recognized_header =
-                entry.header().as_gnu().is_some() || entry.header().as_ustar().is_some();
+            // GNU tar, libarchive and Python's tarfile dispatch on the type
+            // flag alone, so an `L`, `K` or `x` header still describes the
+            // member after it whatever magic its own header carries. Letting
+            // such a header through as an ordinary member instead would leave
+            // the real member with the path, link name and size from its own
+            // header, a different name and framing than those parsers see.
+            let entry_type = entry.header().entry_type();
+            let is_extension_header = entry_type.is_gnu_longname()
+                || entry_type.is_gnu_longlink()
+                || entry_type.is_pax_local_extensions();
+            if is_extension_header
+                && entry.header().as_gnu().is_none()
+                && entry.header().as_ustar().is_none()
+            {
+                return Err(other(
+                    "extension entry type listed but not a GNU \
+                     or ustar header",
+                ));
+            }
 
-            if is_recognized_header && entry.header().entry_type().is_gnu_longname() {
+            if entry_type.is_gnu_longname() {
                 if gnu_longname.is_some() {
                     return Err(other(
                         "two long name entries describing \
@@ -433,7 +450,7 @@ impl<'a> EntriesFields<'a> {
                 continue;
             }
 
-            if is_recognized_header && entry.header().entry_type().is_gnu_longlink() {
+            if entry_type.is_gnu_longlink() {
                 if gnu_longlink.is_some() {
                     return Err(other(
                         "two long name entries describing \
@@ -444,7 +461,7 @@ impl<'a> EntriesFields<'a> {
                 continue;
             }
 
-            if is_recognized_header && entry.header().entry_type().is_pax_local_extensions() {
+            if entry_type.is_pax_local_extensions() {
                 if pax_extensions.is_some() {
                     return Err(other(
                         "two pax extensions entries describing \

@@ -2236,3 +2236,63 @@ fn pax_global_header_between_extension_and_member() {
         ]
     );
 }
+
+/// GNU tar, libarchive and Python's tarfile act on the `L`, `K` and `x` type
+/// flags whatever magic the header carries, so an extension header written with
+/// V7 magic still renames or reframes the member after it. Taking such a header
+/// for an ordinary member would leave the real member with the path, link name
+/// and size from its own header.
+#[test]
+fn extension_header_with_unrecognized_magic() {
+    const LONG_NAME: &[u8] = b"../../../../tmp/pwned\0";
+
+    // An extension header named `benign.txt`, followed by an empty `safe.txt`.
+    fn build(mut ext: Header, kind: EntryType, data: &[u8]) -> Vec<u8> {
+        let mut ar = Builder::new(Vec::new());
+        ext.set_path("benign.txt").unwrap();
+        ext.set_size(data.len() as u64);
+        ext.set_entry_type(kind);
+        ext.set_cksum();
+        ar.append(&ext, data).unwrap();
+        let mut h = Header::new_ustar();
+        h.set_path("safe.txt").unwrap();
+        h.set_size(0);
+        h.set_cksum();
+        ar.append(&h, &[][..]).unwrap();
+        ar.into_inner().unwrap()
+    }
+
+    let cases: &[(EntryType, &[u8])] = &[
+        (EntryType::GNULongName, LONG_NAME),
+        (EntryType::GNULongLink, LONG_NAME),
+        (EntryType::XHeader, b"30 path=../../../../tmp/pwned\n"),
+    ];
+    for (kind, data) in cases {
+        let archive = build(Header::new_old(), *kind, *data);
+        let mut ar = Archive::new(&archive[..]);
+        let err = ar
+            .entries()
+            .unwrap()
+            .find_map(|e| e.err())
+            .unwrap_or_else(|| panic!("{:?} with V7 magic was accepted", kind));
+        assert!(
+            err.to_string().contains("extension entry type"),
+            "{:?}: unexpected error: {err}",
+            kind
+        );
+    }
+
+    // The same header with GNU magic renames the member, which is what the
+    // other parsers do for either magic.
+    let archive = build(Header::new_gnu(), EntryType::GNULongName, LONG_NAME);
+    let mut ar = Archive::new(&archive[..]);
+    let paths: Vec<Vec<u8>> = ar
+        .entries()
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            e.path_bytes().to_vec()
+        })
+        .collect();
+    assert_eq!(paths, [b"../../../../tmp/pwned".to_vec()]);
+}
