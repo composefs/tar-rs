@@ -1,6 +1,6 @@
 [package]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 homepage = "https://github.com/composefs/tar-rs"
 repository = "https://github.com/composefs/tar-rs"
 documentation = "https://docs.rs/tar"
