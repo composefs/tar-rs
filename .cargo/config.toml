@@ -1,2 +1,5 @@
 [alias]
 xtask = "run --manifest-path xtask/Cargo.toml --"
+
+[resolver]
+incompatible-rust-versions = "fallback"
