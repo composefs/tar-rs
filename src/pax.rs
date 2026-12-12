@@ -183,6 +183,12 @@ impl<T: Write> crate::Builder<T> {
         // data, set the entry type to XHeader, and set the checksum
         // then append the header and the data to the archive.
         let mut header = crate::Header::new_ustar();
+        // Give the header a name, as Python's tarfile does (GNU tar and Go
+        // use `PaxHeaders/<name>`): readers that look only at the first
+        // byte of the name to find the end of the archive, such as
+        // apk-tools, otherwise stop here.
+        let name = b"././@PaxHeader";
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
         let data_as_bytes: &[u8] = &data;
         header.set_size(data_as_bytes.len() as u64);
         header.set_entry_type(crate::EntryType::XHeader);
