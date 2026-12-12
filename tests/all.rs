@@ -1115,6 +1115,11 @@ fn pax_simple_write() {
     ar.finish().unwrap();
     drop(ar);
 
+    // The pax header has a name: an empty one reads as the end of the
+    // archive to some readers.
+    let bytes = fs::read(&pax_path).unwrap();
+    assert_eq!(&bytes[..15], b"././@PaxHeader\0");
+
     let mut archive_opened = Archive::new(File::open(pax_path).unwrap());
     let mut entries = archive_opened.entries().unwrap();
     let mut f: Entry<File> = entries.next().unwrap().unwrap();
