@@ -2253,6 +2253,74 @@ fn pax_global_header_between_extension_and_member() {
     );
 }
 
+/// A pax record is framed by the length field that starts it, not by newlines,
+/// so a value is free to contain one. GNU tar 1.35 and Python 3.11 tarfile read
+/// each body below as a single `comment` record and leave the member named
+/// `benign.txt`; splitting the body on newlines instead picks up a second
+/// record that no other parser sees.
+#[test]
+fn pax_record_value_may_contain_newline() {
+    // An `x` header carrying `pax`, followed by an empty `benign.txt`.
+    fn archive(pax: &[u8]) -> Vec<u8> {
+        let mut ar = Builder::new(Vec::new());
+        let mut h = Header::new_ustar();
+        h.set_path("PaxHeaders/benign.txt").unwrap();
+        h.set_size(pax.len() as u64);
+        h.set_entry_type(EntryType::XHeader);
+        h.set_cksum();
+        ar.append(&h, pax).unwrap();
+        let mut h = Header::new_ustar();
+        h.set_path("benign.txt").unwrap();
+        h.set_size(0);
+        h.set_cksum();
+        ar.append(&h, &[][..]).unwrap();
+        ar.into_inner().unwrap()
+    }
+
+    fn records<R: Read>(entry: &mut Entry<'_, R>) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        for record in entry.pax_extensions().unwrap().unwrap() {
+            let record = record.unwrap();
+            out.push((record.key().unwrap().to_owned(), record.value_bytes().to_vec()));
+        }
+        out
+    }
+
+    let smuggled: &[&[u8]] = &[
+        b"37 comment=SMUGGLED\n17 path=evil.txt\n",
+        b"44 comment=SMUGGLED\n24 linkpath=/etc/shadow\n",
+        b"60 comment=SMUGGLED\n40 SCHILY.xattr.security.capability=cap\n",
+    ];
+    for pax in smuggled {
+        let data = archive(pax);
+        let mut ar = Archive::new(&data[..]);
+        let mut entries = ar.entries().unwrap();
+        let mut entry = entries.next().unwrap().unwrap();
+        assert_eq!(entry.path().unwrap(), Path::new("benign.txt"), "{pax:?}");
+        assert_eq!(entry.link_name().unwrap().as_deref(), None, "{pax:?}");
+        let keys: Vec<String> = records(&mut entry).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["comment"], "{pax:?}");
+    }
+
+    // A body whose records really are newline separated reads the same as before.
+    let data = archive(b"20 path=renamed.txt\n24 linkpath=renamed.lnk\n");
+    let mut ar = Archive::new(&data[..]);
+    let mut entries = ar.entries().unwrap();
+    let mut entry = entries.next().unwrap().unwrap();
+    assert_eq!(entry.path().unwrap(), Path::new("renamed.txt"));
+    assert_eq!(
+        entry.link_name().unwrap().as_deref(),
+        Some(Path::new("renamed.lnk"))
+    );
+    assert_eq!(
+        records(&mut entry),
+        [
+            ("path".to_owned(), b"renamed.txt".to_vec()),
+            ("linkpath".to_owned(), b"renamed.lnk".to_vec()),
+        ]
+    );
+}
+
 // Some historic tar implementations summed header bytes as signed `char`.
 // GNU tar, libarchive and Python's tarfile accept those archives.
 #[test]
