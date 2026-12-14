@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 use std::io;
 use std::io::Write;
-use std::slice;
 use std::str;
 
 use crate::other;
@@ -40,18 +39,13 @@ pub const PAX_GNUSPARSEREALSIZE: &str = "GNU.sparse.realsize";
 /// This iterator yields structures which can themselves be parsed into
 /// key/value pairs.
 pub struct PaxExtensions<'entry> {
-    data: slice::Split<'entry, u8, fn(&u8) -> bool>,
+    data: &'entry [u8],
 }
 
 impl<'entry> PaxExtensions<'entry> {
     /// Create new pax extensions iterator from the given entry data.
     pub fn new(a: &'entry [u8]) -> Self {
-        fn is_newline(a: &u8) -> bool {
-            *a == b'\n'
-        }
-        PaxExtensions {
-            data: a.split(is_newline),
-        }
+        PaxExtensions { data: a }
     }
 }
 
@@ -59,6 +53,29 @@ impl<'entry> PaxExtensions<'entry> {
 pub struct PaxExtension<'entry> {
     key: &'entry [u8],
     value: &'entry [u8],
+}
+
+/// Split the leading `<len> <key>=<value>\n` record off `data` and return it
+/// together with the rest of the data.
+///
+/// `<len>` is the length in bytes of the whole record, including the length
+/// field itself and the trailing newline, and it is what delimits one record
+/// from the next. A value may therefore contain a newline of its own.
+fn split_record(data: &[u8]) -> Option<(PaxExtension<'_>, &[u8])> {
+    let space = data.iter().position(|b| *b == b' ')?;
+    let len = str::from_utf8(&data[..space]).ok()?.parse::<usize>().ok()?;
+    // The record has to cover at least its own length field, the space and the
+    // trailing newline, and it cannot run past the end of the data.
+    if len < space + 2 || len > data.len() || data[len - 1] != b'\n' {
+        return None;
+    }
+    let kv = &data[space + 1..len - 1];
+    let equals = kv.iter().position(|b| *b == b'=')?;
+    let extension = PaxExtension {
+        key: &kv[..equals],
+        value: &kv[equals + 1..],
+    };
+    Some((extension, &data[len..]))
 }
 
 pub fn pax_extensions_value(a: &[u8], key: &str) -> Option<u64> {
@@ -85,36 +102,21 @@ impl<'entry> Iterator for PaxExtensions<'entry> {
     type Item = io::Result<PaxExtension<'entry>>;
 
     fn next(&mut self) -> Option<io::Result<PaxExtension<'entry>>> {
-        let line = match self.data.next() {
-            Some([]) => return None,
-            Some(line) => line,
-            None => return None,
-        };
-
-        Some(
-            line.iter()
-                .position(|b| *b == b' ')
-                .and_then(|i| {
-                    str::from_utf8(&line[..i])
-                        .ok()
-                        .and_then(|len| len.parse::<usize>().ok().map(|j| (i + 1, j)))
-                })
-                .and_then(|(kvstart, reported_len)| {
-                    if line.len() + 1 == reported_len {
-                        line[kvstart..]
-                            .iter()
-                            .position(|b| *b == b'=')
-                            .map(|equals| (kvstart, equals))
-                    } else {
-                        None
-                    }
-                })
-                .map(|(kvstart, equals)| PaxExtension {
-                    key: &line[kvstart..kvstart + equals],
-                    value: &line[kvstart + equals + 1..],
-                })
-                .ok_or_else(|| other("malformed pax extension")),
-        )
+        if self.data.is_empty() {
+            return None;
+        }
+        match split_record(self.data) {
+            Some((extension, rest)) => {
+                self.data = rest;
+                Some(Ok(extension))
+            }
+            None => {
+                // Stop rather than resynchronise: bytes following a record we
+                // cannot frame are not ours to interpret.
+                self.data = &[];
+                Some(Err(other("malformed pax extension")))
+            }
+        }
     }
 }
 
