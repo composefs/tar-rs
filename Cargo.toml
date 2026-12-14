@@ -1,7 +1,6 @@
 [package]
 name = "tar"
-version = "0.4.46"
-authors = ["Alex Crichton <alex@alexcrichton.com>"]
+version = "0.4.47"
 homepage = "https://github.com/composefs/tar-rs"
 repository = "https://github.com/composefs/tar-rs"
 documentation = "https://docs.rs/tar"
@@ -9,7 +8,7 @@ license = "MIT OR Apache-2.0"
 keywords = ["tar", "tarfile", "encoding"]
 readme = "README.md"
 edition = "2021"
-rust-version = "1.63"
+rust-version = "1.65"
 exclude = ["tests/archives/*"]
 
 description = """

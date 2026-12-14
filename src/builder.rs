@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::io::prelude::*;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::str;
 
 use crate::header::BLOCK_SIZE;
@@ -872,6 +872,11 @@ fn prepare_header_path(
         if data.len() < max {
             return Err(e);
         }
+        // The header only validates the truncated prefix, so a `..` past the
+        // 100-byte mark would otherwise land unchecked in the long name.
+        if path.components().any(|c| c == Component::ParentDir) {
+            return Err(other("paths in archives must not have `..`"));
+        }
         // Truncate the path to store in the header we're about to emit to
         // ensure we've got something at least mentioned. Note that we use
         // `str`-encoding to be compatible with Windows, but in general the
@@ -918,9 +923,8 @@ fn prepare_header_sparse(
     stat: &fs::Metadata,
     header: &mut Header,
 ) -> io::Result<Option<SparseEntries>> {
-    let entries = match find_sparse_entries(file, stat)? {
-        Some(entries) => entries,
-        _ => return Ok(None),
+    let Some(entries) = find_sparse_entries(file, stat)? else {
+        return Ok(None);
     };
 
     header.set_entry_type(EntryType::GNUSparse);
@@ -1095,7 +1099,7 @@ fn find_sparse_entries_seek_with(
 ) -> io::Result<Option<SparseEntries>> {
     use std::os::unix::io::AsRawFd as _;
 
-    fn lseek(file: &fs::File, offset: i64, whence: libc::c_int) -> Result<i64, i32> {
+    fn lseek(file: &fs::File, offset: i64, whence: core::ffi::c_int) -> Result<i64, i32> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let lseek = libc::lseek64;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -1451,14 +1455,11 @@ mod tests {
         reported: Option<&SparseEntries>,
         expected: Option<&SparseEntries>,
     ) -> Result<(), &'static str> {
-        let reported = match reported {
-            Some(entries) => entries, // Reported as sparse.
-            // It's not an error to report a sparse file as non-sparse.
-            None => return Ok(()),
+        let Some(reported) = reported else {
+            return Ok(());
         };
-        let expected = match expected {
-            Some(entries) => entries,
-            None => return Err("Expected dense file, but reported as sparse"),
+        let Some(expected) = expected else {
+            return Err("Expected dense file, but reported as sparse");
         };
 
         // Check that we didn't miss any data blocks. However, reporting some
