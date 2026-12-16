@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::io::prelude::*;
+use std::path::PathBuf;
 use std::path::{Component, Path};
 use std::str;
 
@@ -551,6 +552,51 @@ impl<W: Write> Builder<W> {
         append_dir_all(self.get_mut(), path.as_ref(), src_path.as_ref(), options)
     }
 
+    /// Adds a directory to this archive with the given path as the name of the
+    /// directory, then for each entry of its contents it uses a predicate to
+    /// evaluate if it should add the considered entry.
+    ///
+    /// The 1st argument of the predicate is the path of the entry being
+    /// considered. The 2nd is a boolean indicating if the entry is a directory
+    /// (note that a symlink pointing to a directory is not considered a
+    /// directory). The 3rd is a boolean indicating if it's a symlink.
+    ///
+    /// Note that if an entry is a directory and it doesn't pass the predicate
+    /// the function won't recurse into its contents.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use tar::Builder;
+    ///
+    /// let mut ar = Builder::new(Vec::new());
+    /// ar.append_dir_all_filtered("bardir", ".", |path, _, _| {
+    ///     !path.to_str().unwrap().starts_with("Cargo")
+    /// });
+    /// ```
+    ///
+    /// Builder will exclude all files that start with "Cargo".
+    pub fn append_dir_all_filtered<P, Q, F>(
+        &mut self,
+        path: P,
+        src_path: Q,
+        filter: F,
+    ) -> io::Result<()>
+    where
+        P: AsRef<Path>,
+        Q: AsRef<Path>,
+        F: Fn(&PathBuf, bool, bool) -> bool,
+    {
+        let options = self.options;
+        append_dir_all_filtered(
+            self.get_mut(),
+            path.as_ref(),
+            src_path.as_ref(),
+            options,
+            filter,
+        )
+    }
+
     /// Finish writing this archive, emitting the termination sections.
     ///
     /// This function should only be called when the archive has been written
@@ -993,14 +1039,24 @@ fn append_fs(
     dst.write_all(header.as_bytes())
 }
 
-fn append_dir_all(
+fn append_dir_all_filtered<F>(
     dst: &mut dyn Write,
     path: &Path,
     src_path: &Path,
     options: BuilderOptions,
-) -> io::Result<()> {
+    filter: F,
+) -> io::Result<()>
+where
+    F: Fn(&PathBuf, bool, bool) -> bool,
+{
+    let mut first = true;
     let mut stack = vec![(src_path.to_path_buf(), true, false)];
     while let Some((src, is_dir, is_symlink)) = stack.pop() {
+        if !first && !filter(&src, is_dir, is_symlink) {
+            continue;
+        }
+        first = false;
+
         let dest = path.join(src.strip_prefix(src_path).unwrap());
         // In case of a symlink pointing to a directory, is_dir is false, but src.is_dir() will return true
         if is_dir || (is_symlink && options.follow && src.is_dir()) {
@@ -1036,6 +1092,15 @@ fn append_dir_all(
         }
     }
     Ok(())
+}
+
+fn append_dir_all(
+    dst: &mut dyn Write,
+    path: &Path,
+    src_path: &Path,
+    options: BuilderOptions,
+) -> io::Result<()> {
+    append_dir_all_filtered(dst, path, src_path, options, |_, _, _| true)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
