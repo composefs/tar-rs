@@ -255,6 +255,53 @@ fn extended_numeric_format() {
 }
 
 #[test]
+fn numeric_setters_out_of_range() {
+    let max_mode = 0o7777777;
+    let max_id = 0x7fff_ffff_ffff_ffff;
+
+    for mut h in [Header::new_gnu(), Header::new_ustar()] {
+        // Mode, uid and gid setters cannot fail, so out-of-range values are
+        // clamped to the largest value the field can hold.
+        h.set_mode(0o10000000);
+        assert_eq!(h.mode().unwrap(), max_mode);
+        h.set_uid(1 << 63);
+        assert_eq!(h.uid().unwrap(), max_id);
+        h.set_gid(u64::MAX);
+        assert_eq!(h.gid().unwrap(), max_id);
+
+        // Boundary values that fit are stored exactly.
+        h.set_mode(max_mode);
+        assert_eq!(h.mode().unwrap(), max_mode);
+        h.set_uid(max_id);
+        assert_eq!(h.uid().unwrap(), max_id);
+        h.set_gid(max_id);
+        assert_eq!(h.gid().unwrap(), max_id);
+
+        // Device numbers already have a fallible setter, so out-of-range
+        // values are reported instead of clamped, and the field is unchanged.
+        h.set_device_major(1).unwrap();
+        h.set_device_minor(2).unwrap();
+        assert!(h.set_device_major(0o10000000).is_err());
+        assert!(h.set_device_minor(0o10000000).is_err());
+        assert_eq!(h.device_major().unwrap(), Some(1));
+        assert_eq!(h.device_minor().unwrap(), Some(2));
+
+        h.set_device_major(max_mode).unwrap();
+        h.set_device_minor(max_mode).unwrap();
+        assert_eq!(h.device_major().unwrap(), Some(max_mode));
+        assert_eq!(h.device_minor().unwrap(), Some(max_mode));
+    }
+
+    // The raw header views clamp too, since their setters cannot return an error.
+    let mut h = Header::new_ustar();
+    h.as_ustar_mut().unwrap().set_device_major(0o10000000);
+    assert_eq!(h.device_major().unwrap(), Some(max_mode));
+    let mut h = Header::new_gnu();
+    h.as_gnu_mut().unwrap().set_device_minor(0o10000000);
+    assert_eq!(h.device_minor().unwrap(), Some(max_mode));
+}
+
+#[test]
 fn byte_slice_conversion() {
     let h = Header::new_gnu();
     let b: &[u8] = h.as_bytes();
