@@ -317,6 +317,11 @@ impl Header {
     ///
     /// May return an error if the field is corrupted.
     pub fn entry_size(&self) -> io::Result<u64> {
+        // Directories have no data blocks. Some writers leave the size
+        // field entirely NUL-filled instead of encoding an octal zero.
+        if self.entry_type().is_dir() && self.as_old().size == [0; 12] {
+            return Ok(0);
+        }
         num_field_wrapper_from(&self.as_old().size).map_err(|err| {
             io::Error::new(
                 err.kind(),

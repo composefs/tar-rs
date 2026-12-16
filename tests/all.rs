@@ -365,6 +365,34 @@ fn check_dirtree(td: &TempDir) {
 }
 
 #[test]
+fn directory_with_nul_filled_size() {
+    let mut builder = Builder::new(Vec::new());
+    let mut dir = Header::new_ustar();
+    dir.set_entry_type(EntryType::Directory);
+    dir.as_old_mut().size = [0; 12];
+    builder.append_data(&mut dir, "dir/", io::empty()).unwrap();
+
+    let mut file = Header::new_ustar();
+    file.set_size(2);
+    builder
+        .append_data(&mut file, "dir/file", &b"ok"[..])
+        .unwrap();
+
+    let bytes = builder.into_inner().unwrap();
+    let mut archive = Archive::new(random_cursor_reader(&bytes));
+    let mut entries = archive.entries().unwrap();
+    let dir = entries.next().unwrap().unwrap();
+    assert!(dir.header().entry_type().is_dir());
+    assert_eq!(dir.size(), 0);
+    let mut file = entries.next().unwrap().unwrap();
+    assert_eq!(file.path().unwrap(), Path::new("dir/file"));
+    let mut contents = String::new();
+    file.read_to_string(&mut contents).unwrap();
+    assert_eq!(contents, "ok");
+    assert!(entries.next().is_none());
+}
+
+#[test]
 fn extracting_directories() {
     let td = TempBuilder::new().prefix("tar-rs").tempdir().unwrap();
     let rdr = random_cursor_reader(tar!("directory.tar"));

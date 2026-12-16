@@ -5,7 +5,7 @@ use std::{mem, thread, time};
 
 use tempfile::Builder;
 
-use tar::{GnuHeader, Header, HeaderMode};
+use tar::{EntryType, GnuHeader, Header, HeaderMode};
 
 #[test]
 fn default_gnu() {
@@ -60,6 +60,21 @@ fn link_name() {
 
     h.set_link_name("/foo").unwrap();
     assert_eq!(h.link_name().unwrap().unwrap().to_str(), Some("/foo"));
+}
+
+#[test]
+fn nul_filled_size_is_zero_only_for_directories() {
+    let mut h = Header::new_ustar();
+    h.as_old_mut().size = [0; 12];
+    h.set_entry_type(EntryType::Regular);
+    assert!(h.entry_size().is_err());
+
+    h.set_entry_type(EntryType::Directory);
+    assert_eq!(h.entry_size().unwrap(), 0);
+    h.as_old_mut().size[0] = b'x';
+    assert!(h.entry_size().is_err());
+    h.set_size(123);
+    assert_eq!(h.entry_size().unwrap(), 123);
 }
 
 #[test]
