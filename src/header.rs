@@ -513,6 +513,9 @@ impl Header {
     }
 
     /// Encodes the `mode` provided into this header.
+    ///
+    /// The mode field holds seven octal digits, so larger values are clamped
+    /// to `0o7777777`.
     pub fn set_mode(&mut self, mode: u32) {
         octal_into(&mut self.as_old_mut().mode, mode);
     }
@@ -530,6 +533,9 @@ impl Header {
     }
 
     /// Encodes the `uid` provided into this header.
+    ///
+    /// An 8-byte numeric field holds at most 63 bits, so larger values are
+    /// clamped to `0x7fff_ffff_ffff_ffff`.
     pub fn set_uid(&mut self, uid: u64) {
         num_field_wrapper_into(&mut self.as_old_mut().uid, uid);
     }
@@ -545,6 +551,9 @@ impl Header {
     }
 
     /// Encodes the `gid` provided into this header.
+    ///
+    /// An 8-byte numeric field holds at most 63 bits, so larger values are
+    /// clamped to `0x7fff_ffff_ffff_ffff`.
     pub fn set_gid(&mut self, gid: u64) {
         num_field_wrapper_into(&mut self.as_old_mut().gid, gid);
     }
@@ -671,12 +680,14 @@ impl Header {
     /// Encodes the value `major` into the dev_major field of this header.
     ///
     /// This function will return an error if this header format cannot encode a
-    /// major device number.
+    /// major device number or if the value does not fit in the field.
     pub fn set_device_major(&mut self, major: u32) -> io::Result<()> {
         if let Some(ustar) = self.as_ustar_mut() {
+            check_octal_8(major, "device major number")?;
             ustar.set_device_major(major);
             Ok(())
         } else if let Some(gnu) = self.as_gnu_mut() {
+            check_octal_8(major, "device major number")?;
             gnu.set_device_major(major);
             Ok(())
         } else {
@@ -704,12 +715,14 @@ impl Header {
     /// Encodes the value `minor` into the dev_minor field of this header.
     ///
     /// This function will return an error if this header format cannot encode a
-    /// minor device number.
+    /// minor device number or if the value does not fit in the field.
     pub fn set_device_minor(&mut self, minor: u32) -> io::Result<()> {
         if let Some(ustar) = self.as_ustar_mut() {
+            check_octal_8(minor, "device minor number")?;
             ustar.set_device_minor(minor);
             Ok(())
         } else if let Some(gnu) = self.as_gnu_mut() {
+            check_octal_8(minor, "device minor number")?;
             gnu.set_device_minor(minor);
             Ok(())
         } else {
@@ -1119,6 +1132,9 @@ impl UstarHeader {
     }
 
     /// See `Header::set_device_major`
+    ///
+    /// Values larger than `0o7777777` are clamped; use
+    /// `Header::set_device_major` to get an error for values that do not fit.
     pub fn set_device_major(&mut self, major: u32) {
         octal_into(&mut self.dev_major, major);
     }
@@ -1140,6 +1156,9 @@ impl UstarHeader {
     }
 
     /// See `Header::set_device_minor`
+    ///
+    /// Values larger than `0o7777777` are clamped; use
+    /// `Header::set_device_minor` to get an error for values that do not fit.
     pub fn set_device_minor(&mut self, minor: u32) {
         octal_into(&mut self.dev_minor, minor);
     }
@@ -1228,6 +1247,9 @@ impl GnuHeader {
     }
 
     /// See `Header::set_device_major`
+    ///
+    /// Values larger than `0o7777777` are clamped; use
+    /// `Header::set_device_major` to get an error for values that do not fit.
     pub fn set_device_major(&mut self, major: u32) {
         octal_into(&mut self.dev_major, major);
     }
@@ -1249,6 +1271,9 @@ impl GnuHeader {
     }
 
     /// See `Header::set_device_minor`
+    ///
+    /// Values larger than `0o7777777` are clamped; use
+    /// `Header::set_device_minor` to get an error for values that do not fit.
     pub fn set_device_minor(&mut self, minor: u32) {
         octal_into(&mut self.dev_minor, minor);
     }
@@ -1472,6 +1497,27 @@ impl Default for GnuExtSparseHeader {
     }
 }
 
+/// Largest value that fits in an 8-byte octal field (seven octal digits
+/// followed by a NUL terminator).
+const MAX_OCTAL_8: u32 = 0o7777777;
+
+/// Largest value that fits in an 8-byte numeric field using the base-256
+/// extension. The high bit of the first byte is the extension marker, leaving
+/// 63 bits for the value.
+const MAX_NUMERIC_8: u64 = 0x7fff_ffff_ffff_ffff;
+
+/// Returns an error if `val` does not fit in an 8-byte octal field.
+fn check_octal_8(val: u32, field: &str) -> io::Result<()> {
+    if val > MAX_OCTAL_8 {
+        Err(other(&format!(
+            "{} {} does not fit in the header field",
+            field, val
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 fn octal_from(slice: &[u8]) -> io::Result<u64> {
     let trun = truncate(slice);
     let Ok(num) = str::from_utf8(trun) else {
@@ -1488,6 +1534,15 @@ fn octal_from(slice: &[u8]) -> io::Result<u64> {
 
 fn octal_into<T: fmt::Octal>(dst: &mut [u8], val: T) {
     let o = format!("{:o}", val);
+    // The last byte of the field is reserved for the NUL terminator. Clamp
+    // values that need more octal digits than that instead of silently
+    // dropping the leading digits.
+    let max_digits = dst.len().saturating_sub(1);
+    let o = if o.len() > max_digits {
+        "7".repeat(max_digits)
+    } else {
+        o
+    };
     let value = once(b'\0').chain(o.bytes().rev().chain(repeat(b'0')));
     for (slot, value) in dst.iter_mut().rev().zip(value) {
         *slot = value;
@@ -1520,6 +1575,14 @@ fn num_field_wrapper_from(src: &[u8]) -> io::Result<u64> {
 // This handles writing u64 to 8 (uid, gid) or 12 (size, *time) bytes array.
 fn numeric_extended_into(dst: &mut [u8], src: u64) {
     let len: usize = dst.len();
+    // The extension flag is stored in the high bit of the first byte, so an
+    // 8-byte field only has 63 bits for the value. Clamp larger values rather
+    // than letting the flag overwrite the top bit of the value.
+    let src = if len == 8 {
+        src.min(MAX_NUMERIC_8)
+    } else {
+        src
+    };
     for (slot, val) in dst.iter_mut().zip(
         repeat(0)
             .take(len - 8) // to zero init extra bytes
