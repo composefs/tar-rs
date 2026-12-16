@@ -2289,3 +2289,53 @@ fn signed_checksum_accepted() {
         assert_eq!(res.is_ok(), ok, "cksum {cksum}");
     }
 }
+
+// Regression test for #485: when an archive ends in the middle of an entry's
+// data, both iterators must report the truncation instead of the seek path
+// silently treating EOF as the end of the archive.
+#[test]
+fn truncated_entry_data_with_seek() {
+    let mut builder = Builder::new(Vec::new());
+    let mut header = Header::new_gnu();
+    header.set_size(1000);
+    header.set_mode(0o644);
+    builder
+        .append_data(&mut header, "a.txt", &[b'x'; 1000][..])
+        .unwrap();
+    let mut archive = builder.into_inner().unwrap();
+    archive.truncate(512 + 100);
+
+    for (seek, read_data) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut ar = Archive::new(Cursor::new(archive.clone()));
+        let mut entries = if seek {
+            ar.entries_with_seek().unwrap()
+        } else {
+            ar.entries().unwrap()
+        };
+        let mut entry = entries.next().unwrap().unwrap();
+        assert_eq!(
+            entry.path().unwrap(),
+            Path::new("a.txt"),
+            "seek = {seek}, read_data = {read_data}"
+        );
+        if read_data {
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            assert_eq!(data.len(), 100);
+        }
+        let err = match entries.next() {
+            Some(Err(err)) => err,
+            Some(Ok(entry)) => panic!(
+                "seek = {seek}, read_data = {read_data}: expected an error, got entry {:?}",
+                entry.path()
+            ),
+            None => panic!(
+                "seek = {seek}, read_data = {read_data}: expected an error, got end of archive"
+            ),
+        };
+        assert!(
+            err.to_string().contains("unexpected EOF during skip"),
+            "seek = {seek}, read_data = {read_data}: unexpected error: {err}"
+        );
+    }
+}

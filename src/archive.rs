@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::cmp;
-use std::convert::TryFrom;
 use std::fs;
 use std::io::prelude::*;
 use std::io::{self, SeekFrom};
@@ -577,10 +576,23 @@ impl<'a> EntriesFields<'a> {
 
     fn skip(&mut self, mut amt: u64) -> io::Result<()> {
         if let Some(seekable_archive) = self.seekable_archive {
-            let pos = io::SeekFrom::Current(
-                i64::try_from(amt).map_err(|_| other("seek position out of bounds"))?,
-            );
-            (&seekable_archive.inner).seek(pos)?;
+            if amt == 0 {
+                return Ok(());
+            }
+            // Seeking past the end of the underlying stream succeeds for
+            // `File` and `Cursor`, so compare the target against the stream
+            // length and report a truncated archive like the non-seek path.
+            let inner = &seekable_archive.inner;
+            let target = inner
+                .pos
+                .get()
+                .checked_add(amt)
+                .ok_or_else(|| other("seek position out of bounds"))?;
+            let end = (&seekable_archive.inner).seek(SeekFrom::End(0))?;
+            if target > end {
+                return Err(other("unexpected EOF during skip"));
+            }
+            (&seekable_archive.inner).seek(SeekFrom::Start(target))?;
         } else {
             let mut buf = [0u8; 4096 * 8];
             while amt > 0 {
