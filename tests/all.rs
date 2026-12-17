@@ -2289,3 +2289,73 @@ fn signed_checksum_accepted() {
         assert_eq!(res.is_ok(), ok, "cksum {cksum}");
     }
 }
+
+/// GNU's base-256 numeric fields hold a big-endian two's complement integer,
+/// and for a 12-byte field only the low 8 bytes fit in the `u64` tar-rs reads
+/// them as. Dropping the bytes above them wraps a size field around to a value
+/// that frames the member differently than any other tar does, so the rest of
+/// the member's data gets parsed as archive members.
+#[test]
+fn base256_numeric_field_out_of_range() {
+    // `benign.txt` with a raw size field, followed by a complete member that
+    // the real size covers as file data.
+    fn archive(size_field: [u8; 12]) -> Vec<u8> {
+        let mut h = Header::new_gnu();
+        h.set_path("benign.txt").unwrap();
+        h.set_entry_type(EntryType::file());
+        h.as_mut_bytes()[124..136].copy_from_slice(&size_field);
+        h.set_cksum();
+
+        let mut smuggled = Header::new_gnu();
+        smuggled.set_path("smuggled.txt").unwrap();
+        smuggled.set_size(0);
+        smuggled.set_entry_type(EntryType::file());
+        smuggled.set_cksum();
+
+        let mut v = h.as_bytes().to_vec();
+        v.extend_from_slice(smuggled.as_bytes());
+        v.extend_from_slice(&[0; 1024]);
+        v
+    }
+
+    // Each of these needs more than the low 8 bytes: 2^64, 2^72, 2^88, and a
+    // negative value whose low 8 bytes read as 512.
+    let out_of_range: &[[u8; 12]] = &[
+        [0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 2, 0],
+    ];
+    for field in out_of_range {
+        let data = archive(*field);
+        let mut ar = Archive::new(&data[..]);
+        let err = ar
+            .entries()
+            .unwrap()
+            .find_map(|e| e.err())
+            .unwrap_or_else(|| panic!("{field:02x?} was accepted"));
+        assert!(
+            err.to_string().contains("out of range"),
+            "{field:02x?}: unexpected error: {err}"
+        );
+    }
+
+    // 512 still reads as 512, and covers the following block.
+    let data = archive([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+    let mut ar = Archive::new(&data[..]);
+    let entries: Vec<_> = ar
+        .entries()
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.path().unwrap().into_owned(), e.size())
+        })
+        .collect();
+    assert_eq!(entries, [(PathBuf::from("benign.txt"), 512)]);
+
+    // Leading bytes that are a sign extension of the low 8 are still read, so
+    // the pre-1970 mtime GNU tar writes that way keeps round-tripping.
+    let mut h = Header::new_gnu();
+    h.as_mut_bytes()[136..148].copy_from_slice(&[0xff; 12]);
+    assert_eq!(h.mtime().unwrap() as i64, -1);
+}

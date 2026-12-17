@@ -1508,7 +1508,7 @@ fn num_field_wrapper_into(dst: &mut [u8], src: u64) {
 // extension) or octal (standard encoding).
 fn num_field_wrapper_from(src: &[u8]) -> io::Result<u64> {
     if src[0] & 0x80 != 0 {
-        Ok(numeric_extended_from(src))
+        numeric_extended_from(src)
     } else {
         octal_from(src)
     }
@@ -1530,7 +1530,7 @@ fn numeric_extended_into(dst: &mut [u8], src: u64) {
     dst[0] |= 0x80;
 }
 
-fn numeric_extended_from(src: &[u8]) -> u64 {
+fn numeric_extended_from(src: &[u8]) -> io::Result<u64> {
     let mut dst: u64 = 0;
     let mut b_to_skip = 1;
     if src.len() == 8 {
@@ -1539,12 +1539,26 @@ fn numeric_extended_from(src: &[u8]) -> u64 {
     } else {
         // only read last 8 bytes
         b_to_skip = src.len() - 8;
+
+        // The field is a big-endian two's complement integer whose first byte
+        // carries the extension flag in its top bit and the sign in the next
+        // one, so the bytes skipped above have to be the sign extension of
+        // what is left. A value that needs them does not fit in the u64 this
+        // returns, and skipping them wraps it around to a size, offset or
+        // length that is nowhere in the archive.
+        let fill = if src[0] & 0x40 == 0 { 0x00 } else { 0xff };
+        if src[0] != (fill | 0x80)
+            || src[1..b_to_skip].iter().any(|b| *b != fill)
+            || (fill == 0xff && src[b_to_skip] & 0x80 == 0)
+        {
+            return Err(other("numeric field was out of range"));
+        }
     }
     for byte in src.iter().skip(b_to_skip) {
         dst <<= 8;
         dst |= *byte as u64;
     }
-    dst
+    Ok(dst)
 }
 
 fn truncate(slice: &[u8]) -> &[u8] {
