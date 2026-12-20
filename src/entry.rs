@@ -981,7 +981,13 @@ impl<'a> Read for EntryIo<'a> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         match *self {
             EntryIo::Pad(ref mut io) => io.read(into),
-            EntryIo::Data(ref mut io) => io.read(into),
+            EntryIo::Data(ref mut io) => {
+                let n = io.read(into)?;
+                if n == 0 && !into.is_empty() && io.limit() > 0 {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+                Ok(n)
+            }
         }
     }
 }

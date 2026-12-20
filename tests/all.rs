@@ -2289,3 +2289,21 @@ fn signed_checksum_accepted() {
         assert_eq!(res.is_ok(), ok, "cksum {cksum}");
     }
 }
+
+#[test]
+fn truncated_entry_returns_unexpected_eof() {
+    let mut ar = Builder::new(Vec::new());
+    let mut header = Header::new_gnu();
+    header.set_size(1000);
+    header.set_cksum();
+    ar.append_data(&mut header, "file.txt", &vec![b'a'; 1000][..])
+        .unwrap();
+    let mut bytes = ar.into_inner().unwrap();
+    bytes.truncate(512 + 100);
+
+    let mut archive = Archive::new(&bytes[..]);
+    let mut entry = archive.entries().unwrap().next().unwrap().unwrap();
+    let mut data = Vec::new();
+    let err = entry.read_to_end(&mut data).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
