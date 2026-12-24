@@ -1133,6 +1133,72 @@ fn pax_simple_write() {
 }
 
 #[test]
+fn pax_records_end_at_their_length() {
+    // The body, its records, and whether they end with an error.
+    type Case = (
+        &'static [u8],
+        &'static [(&'static [u8], &'static [u8])],
+        bool,
+    );
+    let cases: &[Case] = &[
+        (b"", &[], false),
+        (
+            b"8 path=\n15 size=123456\n",
+            &[(b"path", b""), (b"size", b"123456")],
+            false,
+        ),
+        (
+            b"27 comment=a\n13 path=evil\n\n13 path=good\n",
+            &[(b"comment", b"a\n13 path=evil\n"), (b"path", b"good")],
+            false,
+        ),
+        // What follows a record of unknown length is not read.
+        (b"99 comment=a\n13 path=evil\n", &[], true),
+        (b"2 path=a\n13 path=evil\n", &[], true),
+        (b"+9 path=a\n13 path=evil\n", &[], true),
+        (b"path=a\n13 path=evil\n", &[], true),
+        (b"7 path\n13 path=evil\n", &[], true),
+        (b"8 path=a", &[], true),
+        (b"99999999999999999999999 path=a\n", &[], true),
+    ];
+    for (body, expected, ends_with_error) in cases {
+        let mut records = Vec::new();
+        let mut errors = 0;
+        for record in tar::PaxExtensions::new(body) {
+            match record {
+                Ok(record) => records.push((record.key_bytes(), record.value_bytes())),
+                Err(_) => errors += 1,
+            }
+        }
+        let body = String::from_utf8_lossy(body);
+        assert_eq!(records, *expected, "{body:?}");
+        assert_eq!(errors, usize::from(*ends_with_error), "{body:?}");
+    }
+}
+
+#[test]
+fn pax_newline_in_path_and_linkpath() {
+    let name = format!("{}\n14 path=PWNED\nend", "a".repeat(110));
+    let target = format!("{}\n17 linkpath=evil\nend", "b".repeat(110));
+    let mut ar = Builder::new(Vec::new());
+    ar.append_pax_extensions([("path", name.as_bytes()), ("linkpath", target.as_bytes())])
+        .unwrap();
+    let mut header = Header::new_ustar();
+    header.set_entry_type(EntryType::Symlink);
+    header.set_path("short").unwrap();
+    header.set_link_name("short").unwrap();
+    header.set_size(0);
+    header.set_cksum();
+    ar.append(&header, io::empty()).unwrap();
+
+    let data = ar.into_inner().unwrap();
+    let mut ar = Archive::new(random_cursor_reader(&data[..]));
+    let entry = ar.entries().unwrap().next().unwrap().unwrap();
+    assert_eq!(entry.path_bytes(), name.as_bytes());
+    assert_eq!(entry.link_name_bytes().unwrap(), target.as_bytes());
+}
+
+#[test]
 fn pax_path() {
     let mut ar = Archive::new(random_cursor_reader(tar!("pax2.tar")));
     let mut entries = ar.entries().unwrap();
