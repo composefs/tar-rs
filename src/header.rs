@@ -1547,7 +1547,9 @@ fn numeric_extended_from(src: &[u8]) -> u64 {
     dst
 }
 
-fn truncate(slice: &[u8]) -> &[u8] {
+/// Returns the part of `slice` before its first nul byte, or all of `slice` if
+/// it has none.
+pub(crate) fn truncate(slice: &[u8]) -> &[u8] {
     match slice.iter().position(|i| *i == 0) {
         Some(i) => &slice[..i],
         None => slice,
