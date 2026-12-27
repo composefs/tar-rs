@@ -192,6 +192,46 @@ fn writing_files() {
 }
 
 #[test]
+fn writing_files_rejects_a_short_body() {
+    // The header records the size `stat` reported, so an entry whose body
+    // turns out to be shorter (the file shrank, or the handle was already
+    // advanced) used to leave the archive desynchronised: a reader consumes
+    // the following header block as this entry's content, and whatever file
+    // content sits where the reader resyncs is parsed as a header instead.
+    let td = TempBuilder::new().prefix("tar-rs").tempdir().unwrap();
+
+    let path = td.path().join("test");
+    File::create(&path)
+        .unwrap()
+        .write_all(&[b'a'; 1024])
+        .unwrap();
+
+    let mut ar = Builder::new(Vec::new());
+    let mut f = File::open(&path).unwrap();
+    f.seek(io::SeekFrom::Start(512)).unwrap();
+    let err = ar.append_file("short", &mut f).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("short"), "{}", msg);
+    assert!(msg.contains("1024 bytes recorded in the header"), "{}", msg);
+    assert!(msg.contains("512 written"), "{}", msg);
+
+    // The whole file still round-trips.
+    let mut ar = Builder::new(Vec::new());
+    ar.append_file("full", &mut File::open(&path).unwrap())
+        .unwrap();
+    let data = ar.into_inner().unwrap();
+    let mut ar = Archive::new(Cursor::new(data));
+    let mut entries = ar.entries().unwrap();
+    let mut f = entries.next().unwrap().unwrap();
+    assert_eq!(&*f.header().path_bytes(), b"full");
+    assert_eq!(f.header().size().unwrap(), 1024);
+    let mut v = Vec::new();
+    f.read_to_end(&mut v).unwrap();
+    assert_eq!(v, vec![b'a'; 1024]);
+    assert!(entries.next().is_none());
+}
+
+#[test]
 fn large_filename() {
     let mut ar = Builder::new(Vec::new());
     let td = TempBuilder::new().prefix("tar-rs").tempdir().unwrap();

@@ -803,17 +803,40 @@ fn append_file(
 
     if let Some(sparse_entries) = sparse_entries {
         append_extended_sparse_headers(dst, &sparse_entries)?;
-        for entry in sparse_entries.entries {
+        let mut written = 0;
+        for entry in &sparse_entries.entries {
             file.seek(io::SeekFrom::Start(entry.offset))?;
-            io::copy(&mut file.take(entry.num_bytes), dst)?;
+            written += io::copy(&mut file.take(entry.num_bytes), dst)?;
+        }
+        if written != sparse_entries.on_disk_size {
+            return Err(body_size_mismatch(
+                path,
+                sparse_entries.on_disk_size,
+                written,
+            ));
         }
         pad_zeroes(dst, sparse_entries.on_disk_size)?;
     } else {
-        let len = io::copy(file, dst)?;
-        pad_zeroes(dst, len)?;
+        let size = stat.len();
+        let written = io::copy(&mut file.take(size), dst)?;
+        if written != size {
+            return Err(body_size_mismatch(path, size, written));
+        }
+        pad_zeroes(dst, written)?;
     }
 
     Ok(())
+}
+
+/// The body of an entry must be exactly as long as the size recorded in its
+/// header, otherwise every following entry starts at the wrong offset.
+fn body_size_mismatch(path: &Path, recorded: u64, written: u64) -> io::Error {
+    other(&format!(
+        "file changed while being archived: {} ({} bytes recorded in the header, {} written)",
+        path.display(),
+        recorded,
+        written
+    ))
 }
 
 fn append_dir(
