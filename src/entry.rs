@@ -11,7 +11,7 @@ use filetime::{self, FileTime};
 
 use crate::archive::ArchiveInner;
 use crate::error::TarError;
-use crate::header::bytes2path;
+use crate::header::{bytes2path, truncate};
 use crate::other;
 use crate::{Archive, Header, PaxExtensions};
 
@@ -307,13 +307,9 @@ impl<'a> EntryFields<'a> {
 
     fn path_bytes(&self) -> Cow<'_, [u8]> {
         match self.long_pathname {
-            Some(ref bytes) => {
-                if let Some(&0) = bytes.last() {
-                    Cow::Borrowed(&bytes[..bytes.len() - 1])
-                } else {
-                    Cow::Borrowed(bytes)
-                }
-            }
+            // A GNU long name holds a nul-terminated string, so stop at the
+            // first nul rather than only at a trailing one.
+            Some(ref bytes) => Cow::Borrowed(truncate(bytes)),
             None => {
                 if let Some(ref pax) = self.pax_extensions {
                     let pax = PaxExtensions::new(pax)
@@ -343,13 +339,7 @@ impl<'a> EntryFields<'a> {
 
     fn link_name_bytes(&self) -> Option<Cow<'_, [u8]>> {
         match self.long_linkname {
-            Some(ref bytes) => {
-                if let Some(&0) = bytes.last() {
-                    Some(Cow::Borrowed(&bytes[..bytes.len() - 1]))
-                } else {
-                    Some(Cow::Borrowed(bytes))
-                }
-            }
+            Some(ref bytes) => Some(Cow::Borrowed(truncate(bytes))),
             None => {
                 if let Some(ref pax) = self.pax_extensions {
                     let pax = PaxExtensions::new(pax)

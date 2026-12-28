@@ -877,6 +877,11 @@ fn prepare_header_path(
         if path.components().any(|c| c == Component::ParentDir) {
             return Err(other("paths in archives must not have `..`"));
         }
+        // A nul anywhere in the long name ends the path for every reader, so
+        // the stored entry would not be the one that was asked for.
+        if data.contains(&0) {
+            return Err(other("paths in archives must not contain a nul byte"));
+        }
         // Truncate the path to store in the header we're about to emit to
         // ensure we've got something at least mentioned. Note that we use
         // `str`-encoding to be compatible with Windows, but in general the
@@ -910,6 +915,9 @@ fn prepare_header_link(
         let data = path2bytes(link_name)?;
         if data.len() < header.as_old().linkname.len() {
             return Err(e);
+        }
+        if data.contains(&0) {
+            return Err(other("link names in archives must not contain a nul byte"));
         }
         let header2 = prepare_header(data.len() as u64, b'K');
         let mut data2 = data.chain(io::repeat(0).take(1));

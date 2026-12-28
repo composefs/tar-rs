@@ -2289,3 +2289,142 @@ fn signed_checksum_accepted() {
         assert_eq!(res.is_ok(), ok, "cksum {cksum}");
     }
 }
+
+/// Build an archive whose GNU `L` or `K` entry carries `payload` and describes
+/// the `benign.txt` symlink that follows it.
+fn build_gnu_long_archive(kind: EntryType, payload: &[u8]) -> Vec<u8> {
+    let mut ar = Builder::new(Vec::new());
+
+    let mut h = Header::new_gnu();
+    h.set_path("././@LongLink").unwrap();
+    h.set_size(payload.len() as u64);
+    h.set_entry_type(kind);
+    h.set_cksum();
+    ar.append(&h, payload).unwrap();
+
+    let mut h = Header::new_gnu();
+    h.set_path("benign.txt").unwrap();
+    h.set_link_name("benign-target").unwrap();
+    h.set_entry_type(EntryType::Symlink);
+    h.set_size(0);
+    h.set_cksum();
+    ar.append(&h, &[][..]).unwrap();
+
+    ar.into_inner().unwrap()
+}
+
+/// A GNU long name or long link holds a nul-terminated string, so GNU tar,
+/// libarchive, Python's tarfile, Go and astral-tokio-tar all stop at the first
+/// nul. Reading the bytes after it gives this crate a different path and link
+/// target than any of them for the same archive.
+#[test]
+fn long_name_stops_at_first_nul() {
+    let cases: &[(EntryType, &[u8], &[u8])] = &[
+        (
+            EntryType::GNULongName,
+            b"smuggled.txt\0evil.txt",
+            b"smuggled.txt",
+        ),
+        (EntryType::GNULongName, b"smuggled.txt\0", b"smuggled.txt"),
+        (EntryType::GNULongName, b"smuggled.txt", b"smuggled.txt"),
+        (
+            EntryType::GNULongLink,
+            b"target\0../../../../etc/shadow",
+            b"target",
+        ),
+        (EntryType::GNULongLink, b"target\0", b"target"),
+        (EntryType::GNULongLink, b"target", b"target"),
+    ];
+
+    for (kind, payload, expected) in cases {
+        let data = build_gnu_long_archive(*kind, payload);
+        let mut ar = Archive::new(&data[..]);
+        let e = ar.entries().unwrap().next().unwrap().unwrap();
+        let got = match kind {
+            EntryType::GNULongName => e.path_bytes().into_owned(),
+            _ => e.link_name_bytes().unwrap().into_owned(),
+        };
+        assert_eq!(&got[..], *expected, "{kind:?} {}", payload.escape_ascii());
+    }
+}
+
+/// Cross-validate the embedded-nul long name against `astral-tokio-tar`, which
+/// already stops at the first nul, so the two crates cannot drift apart again.
+#[tokio::test]
+async fn long_name_nul_matches_astral_tokio_tar() {
+    use tokio_stream::StreamExt;
+
+    let data = build_gnu_long_archive(EntryType::GNULongName, b"smuggled.txt\0evil.txt");
+
+    let sync_entries: Vec<String> = {
+        let mut ar = Archive::new(&data[..]);
+        ar.entries()
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                e.path().unwrap().to_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+
+    let async_entries: Vec<String> = {
+        let mut ar = tokio_tar::Archive::new(&data[..]);
+        let mut entries = ar.entries().unwrap();
+        let mut result = Vec::new();
+        while let Some(e) = entries.next().await {
+            let e = e.unwrap();
+            result.push(e.path().unwrap().to_str().unwrap().to_owned());
+        }
+        result
+    };
+
+    assert_eq!(
+        sync_entries,
+        vec!["smuggled.txt".to_owned()],
+        "tar-rs produced unexpected entries\ngot: {sync_entries:?}"
+    );
+    assert_eq!(
+        async_entries, sync_entries,
+        "astral-tokio-tar produced unexpected entries\ngot: {async_entries:?}"
+    );
+}
+
+/// `Header::set_path` and `Header::set_link_name` reject a nul, but a name over
+/// 100 bytes falls back to a GNU long entry that only validates the truncated
+/// prefix, so a nul past that mark landed in the long name unchecked.
+#[test]
+fn append_rejects_nul_past_the_100_byte_mark() {
+    let long = "c".repeat(100);
+
+    let mut ar = Builder::new(Vec::<u8>::new());
+    let mut h = Header::new_gnu();
+    h.set_size(0);
+    let err = ar
+        .append_data(&mut h, format!("{long}/be\0nign.txt"), io::empty())
+        .unwrap_err();
+    assert!(err.to_string().contains("nul byte"), "{err}");
+
+    let mut ar = Builder::new(Vec::<u8>::new());
+    let mut h = Header::new_gnu();
+    h.set_entry_type(EntryType::Symlink);
+    h.set_size(0);
+    let err = ar
+        .append_link(&mut h, "link", format!("{long}/ta\0rget"))
+        .unwrap_err();
+    assert!(err.to_string().contains("nul byte"), "{err}");
+
+    // The same names without a nul still round-trip through the long entries.
+    let path = format!("{long}/benign.txt");
+    let target = format!("{long}/target");
+    let mut ar = Builder::new(Vec::<u8>::new());
+    let mut h = Header::new_gnu();
+    h.set_entry_type(EntryType::Symlink);
+    h.set_size(0);
+    ar.append_link(&mut h, &path, &target).unwrap();
+    let data = ar.into_inner().unwrap();
+
+    let mut ar = Archive::new(&data[..]);
+    let e = ar.entries().unwrap().next().unwrap().unwrap();
+    assert_eq!(e.path().unwrap().to_str().unwrap(), path);
+    assert_eq!(e.link_name().unwrap().unwrap().to_str().unwrap(), target);
+}
